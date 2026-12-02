@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Unverified candidate for RAM-boot-only diagnostics; never combine with
+ * sp8096-hdmi-id.dtsi. Routing and clock are derived from stock configuration,
+ * not physical measurement. No interrupt is specified until wiring is known.
+ */
+&cci { status = "okay"; };
+&cci_i2c0 {
+    clock-frequency = <100000>;
+    hdmi-bridge@f {
+        compatible = "toshiba,tc358840";
+        reg = <0x0f>;
+        reset-gpios = <&tlmm 30 GPIO_ACTIVE_LOW>;
+        refclk_hz = <48000000>;
+        ddc5v_delay = <0>;
+        enable_hdcp = <0>;
+        csi_port = <1>;
+        lineinitcnt = <0x1388>;
+        lptxtimecnt = <0x5>;
+        tclk_headercnt = <0x230205>;
+        tclk_trailcnt = <0x0c0007>;
+        ths_headercnt = <0x120006>;
+        twakeup = <0x5a00>;
+        tclk_postcnt = <0xe>;
+        ths_trailcnt = <0x0c0008>;
+        hstxvregcnt = <0x20>;
+        pll_prd = <3>;
+        pll_frs = <0>;
+        /* 48 MHz / 4 * 60 = 720 Mbps/lane (360 MHz DDR, 2.88 Gbps over 4 lanes).
+         * Stock pll_fbd=100 (606 MHz DDR / 4.85 Gbps) overflowed VFE0 RDI0 at 200 MHz csi0_clk;
+         * pll_fbd=59 passed sustained 120-frame 1080p60 capture at 59.98 fps on 2026-12-02.
+         */
+        pll_fbd = <59>;
+        port {
+            hdmi_bridge_out: endpoint {
+                remote-endpoint = <&hdmi_camss_in>;
+                clock-lanes = <0>;
+                data-lanes = <1 2 3 4>;
+                link-frequencies = /bits/ 64 <360000000>;
+            };
+        };
+    };
+};
+&camss {
+    ports {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        port@0 {
+            reg = <0>;
+            hdmi_camss_in: endpoint {
+                remote-endpoint = <&hdmi_bridge_out>;
+                clock-lanes = <7>;
+                data-lanes = <0 1 2 3>;
+            };
+        };
+    };
+};
+
+&tlmm {
+    qua_mi2s_default: qua-mi2s-default-state {
+        pins = "gpio57", "gpio58", "gpio59", "gpio60";
+        function = "qua_mi2s";
+        drive-strength = <8>;
+        bias-disable;
+    };
+};
+
+&q6afedai {
+    dai@23 {
+        reg = <QUATERNARY_MI2S_TX>;
+        qcom,sd-lines = <0>;
+    };
+};
+
+&sound {
+    pinctrl-0 = <&sec_mi2s_default &qua_mi2s_default>;
+    audio-widgets = "Microphone", "HDMI In";
+    audio-routing =
+        "MM_DL1", "MultiMedia1 Playback",
+        "MM_DL2", "MultiMedia2 Playback",
+        "MultiMedia3 Capture", "MM_UL3",
+        "Quaternary MI2S Capture", "HDMI In";
+
+    hdmi-in-dai-link {
+        link-name = "HDMI-IN";
+        cpu {
+            sound-dai = <&q6afedai QUATERNARY_MI2S_TX>;
+        };
+
+        platform {
+            sound-dai = <&q6routing>;
+        };
+    };
+};
+
+

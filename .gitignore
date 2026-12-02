@@ -1,0 +1,21 @@
+# Build outputs and binary images
+out/
+out-linux612/
+*.img
+*.dtb
+*.ko
+*.o
+*.mod*
+*.symvers
+*.order
+*.bin
+*.raw
+*.wav
+*.png
+*.log
+*.tar.gz
+*.cpio.gz
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

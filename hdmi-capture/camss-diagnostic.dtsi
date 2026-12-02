@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Diagnostic-only CAMSS/VFE activation. Not a production device tree. */
+
+&vfe_smmu {
+	qcom,skip-init;
+	qcom,no-smr-check;
+	status = "okay";
+};
+
+&camss {
+	status = "okay";
+};

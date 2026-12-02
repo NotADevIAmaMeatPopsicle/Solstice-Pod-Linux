@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-2.0
+/dts-v1/;
+
+#include "apq8096-db820c.dts"
+
+/ {
+	model = "Mersive Solstice Pod Gen3 (SP8096)";
+	compatible = "mersive,sp8096", "arrow,apq8096-db820c", "qcom,apq8096-sbc", "qcom,apq8096";
+	qcom,msm-id = <0x123 0x30001>;
+	qcom,pmic-id = <0x20009 0x10013 0x00 0x00>;
+	qcom,board-id = <0x18 0x00>;
+
+	reserved-memory {
+		dfps_data_mem@83400000 {
+			reg = <0x0 0x83400000 0x0 0x1000>;
+			no-map;
+		};
+
+		cont_splash_mem: splash@83401000 {
+			reg = <0x0 0x83401000 0x0 0x23ff000>;
+			no-map;
+		};
+
+		cont_splash_mem_hdmi: splash_hdmi@b1c00000 {
+			reg = <0x0 0xb1c00000 0x0 0x23ff000>;
+			no-map;
+		};
+
+		ramoops@91700000 {
+			compatible = "ramoops";
+			reg = <0x0 0x91700000 0x0 0x100000>;
+			record-size = <0x8000>;
+			console-size = <0x80000>;
+		};
+	};
+
+	hdmi2-connector {
+		compatible = "hdmi-connector";
+		label = "Middle HDMI 2";
+		type = "a";
+
+		port {
+			hdmi2_con_in: endpoint {
+				remote-endpoint = <&adv7533_out>;
+			};
+		};
+	};
+};
+
+/* Enable SMMUs with qcom,skip-init + qcom,no-smr-check so TZ-locked CBs/SMRs are preserved */
+&adreno_smmu {
+	status = "okay";
+	qcom,skip-init;
+	qcom,no-smr-check;
+};
+&mdp_smmu {
+	status = "okay";
+	qcom,skip-init;
+	qcom,no-smr-check;
+};
+&venus_smmu {
+	status = "okay";
+	qcom,skip-init;
+	qcom,no-smr-check;
+};
+&vfe_smmu { status = "disabled"; };
+&lpass_q6_smmu {
+	status = "okay";
+	qcom,skip-init;
+	qcom,no-smr-check;
+};
+
+&soc {
+	restart@4ab000 {
+		compatible = "qcom,pshold";
+		reg = <0x004ab000 0x4>;
+	};
+};
+
+/* Drive SP8096 TLMM GPIO 127 HIGH to enable native edge HDMI 1 output */
+&tlmm {
+	hdmi1-en-hog {
+		gpio-hog;
+		gpios = <127 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "hdmi1-5v-en";
+	};
+
+	sec_mi2s_default: sec-mi2s-default-state {
+		pins = "gpio80", "gpio81", "gpio82";
+		function = "sec_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+/* Native HDMI 1 via mainline DRM_MSM (MDP5) + mdp_smmu (qcom,skip-init) */
+&mdss { status = "okay"; };
+&mdp {
+	status = "okay";
+	iommus = <&mdp_smmu 0>;
+};
+&mdss_hdmi { status = "okay"; };
+&mdss_hdmi_phy { status = "okay"; };
+
+/* Adreno 530 GPU with signed zap-shader (capped to 214 MHz until vdd_gfx CPR scaling is wired) */
+&gpu {
+	status = "okay";
+
+	zap-shader {
+		memory-region = <&gpu_mem>;
+		firmware-name = "qcom/apq8096/a530_zap.mbn";
+	};
+};
+
+&gpu_opp_table {
+	/delete-node/ opp-624000000;
+	/delete-node/ opp-560000000;
+	/delete-node/ opp-510000000;
+	/delete-node/ opp-401800000;
+	/delete-node/ opp-315000000;
+};
+
+/* ADSP + HDMI Audio (strip DB820c WCD9335 SLIMbus links) */
+&adsp_pil {
+	status = "okay";
+	firmware-name = "qcom/apq8096/adsp.mdt";
+};
+
+&q6afedai {
+	dai@18 {
+		reg = <SECONDARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+};
+
+&sound {
+	status = "okay";
+	model = "Mersive-SP8096";
+	pinctrl-names = "default";
+	pinctrl-0 = <&sec_mi2s_default>;
+	audio-routing =
+		"MM_DL1", "MultiMedia1 Playback",
+		"MM_DL2", "MultiMedia2 Playback",
+		"MultiMedia3 Capture", "MM_UL3";
+	/delete-node/ slim-dai-link;
+	/delete-node/ slimcap-dai-link;
+
+	hdmi2-dai-link {
+		link-name = "HDMI2";
+		cpu {
+			sound-dai = <&q6afedai SECONDARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&adv7533>;
+		};
+	};
+};
+
+/* Venus 4K hardware video codec (uses mainline qcom/venus-4.2/venus.mbn) */
+&venus {
+	status = "okay";
+};
+
+/* Middle HDMI 2 via DSI0 -> ADV7533 bridge @ 0x39 on BLSP2 I2C2 (0x75b6000) */
+&mdss_dsi0 {
+	status = "okay";
+	vdda-supply = <&vreg_l2a_1p25>;
+	vcca-supply = <&vreg_l28a_0p925>;
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&adv7533_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+	vcca-supply = <&vreg_l28a_0p925>;
+};
+
+&blsp2_i2c2 {
+	status = "okay";
+
+	adv7533: hdmi-bridge@39 {
+		compatible = "adi,adv7533";
+		reg = <0x39>;
+		adi,dsi-lanes = <4>;
+		#sound-dai-cells = <0>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				adv7533_in: endpoint {
+					remote-endpoint = <&mdss_dsi0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				adv7533_out: endpoint {
+					remote-endpoint = <&hdmi2_con_in>;
+				};
+			};
+		};
+	};
+};
+
+/* Disable unused/DB820c peripherals */
+&camss { status = "disabled"; };
+&mss_pil { status = "disabled"; };
+&slpi_pil { status = "disabled"; };
+&pcie1 { status = "disabled"; };
+&slim_msm { status = "disabled"; };
+&ufsphy { status = "disabled"; };
+&ufshc { status = "disabled"; };
+&sdhc2 { status = "disabled"; };
+
+&sdhc1 {
+	status = "okay";
+	vmmc-supply = <&vreg_l20a_2p95>;
+	vqmmc-supply = <&vreg_s4a_1p8>;
+	non-removable;
+	bus-width = <8>;
+};
+
+&usb2 {
+	/delete-property/ extcon;
+};
+
+&usb2_dwc3 {
+	/delete-property/ extcon;
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+};
+
+&usb3 {
+	/delete-property/ extcon;
+};
+
+&usb3_dwc3 {
+	/delete-property/ extcon;
+	dr_mode = "host";
+};
+
+/*
+ * SP8096 uses Qualcomm CPR3 (qcom,cpr3-msm8996-hmss-regulator) for Kryo CPU
+ * voltage scaling (external I2C bucks are unpopulated). Until CPR3 is
+ * upstreamed in mainline Linux, cap both Kryo clusters at 729.6 MHz from
+ * millisecond 0 of boot so CPUs never boost to 1.59/2.15 GHz at boot voltage.
+ */
+&cluster0_opp {
+	/delete-node/ opp-844800000;
+	/delete-node/ opp-960000000;
+	/delete-node/ opp-1036800000;
+	/delete-node/ opp-1113600000;
+	/delete-node/ opp-1190400000;
+	/delete-node/ opp-1228800000;
+	/delete-node/ opp-1324800000;
+	/delete-node/ opp-1363200000;
+	/delete-node/ opp-1401600000;
+	/delete-node/ opp-1478400000;
+	/delete-node/ opp-1497600000;
+	/delete-node/ opp-1593600000;
+};
+
+&cluster1_opp {
+	/delete-node/ opp-806400000;
+	/delete-node/ opp-883200000;
+	/delete-node/ opp-940800000;
+	/delete-node/ opp-1036800000;
+	/delete-node/ opp-1113600000;
+	/delete-node/ opp-1190400000;
+	/delete-node/ opp-1248000000;
+	/delete-node/ opp-1324800000;
+	/delete-node/ opp-1401600000;
+	/delete-node/ opp-1478400000;
+	/delete-node/ opp-1555200000;
+	/delete-node/ opp-1632000000;
+	/delete-node/ opp-1708800000;
+	/delete-node/ opp-1785600000;
+	/delete-node/ opp-1804800000;
+	/delete-node/ opp-1824000000;
+	/delete-node/ opp-1900800000;
+	/delete-node/ opp-1920000000;
+	/delete-node/ opp-1996800000;
+	/delete-node/ opp-2073600000;
+	/delete-node/ opp-2150400000;
+};
+
+

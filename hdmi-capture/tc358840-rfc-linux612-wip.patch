@@ -1,0 +1,725 @@
+--- a/tc358840.c
++++ b/tc358840.c
+@@ -26,7 +26,8 @@
+ #include <linux/i2c.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+-#include <linux/of_gpio.h>
++#include <linux/gpio/consumer.h>
++#include <linux/of_graph.h>
+ #include <linux/of_irq.h>
+ #include <linux/interrupt.h>
+ #include <linux/videodev2.h>
+@@ -40,15 +41,21 @@
+ #include <media/v4l2-event.h>
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-subdev.h>
+-#include <media/v4l2-of.h>
++#include <media/v4l2-fwnode.h>
+ #include <media/cec.h>
+ 
+-#include <media/i2c/tc358840.h>
++#include "tc358840.h"
+ 
+ #include "tc358840_regs.h"
+ 
+ static int debug;
+ module_param(debug, int, 0644);
++static int pll_fbd_override = -1;
++module_param(pll_fbd_override, int, 0444);
++MODULE_PARM_DESC(pll_fbd_override, "Optional override for DT pll_fbd (-1 = use DT)");
++static int pll_frs_override = -1;
++module_param(pll_frs_override, int, 0444);
++MODULE_PARM_DESC(pll_frs_override, "Optional override for DT pll_frs (-1 = use DT)");
+ MODULE_PARM_DESC(debug, "debug level (0-3)");
+ 
+ #define TEST_PATTERN_DISABLED		0
+@@ -94,6 +101,7 @@
+ 	struct media_pad pad[2];
+ 	struct v4l2_ctrl_handler hdl;
+ 	struct i2c_client *i2c_client;
++	int i2c_error; /* sticky: stop writes after the first transfer failure */
+ 	/* CONFCTL is modified in ops and tc358840_hdmi_sys_int_handler */
+ 	struct mutex confctl_mutex;
+ 
+@@ -112,6 +120,8 @@
+ 	struct v4l2_ctrl *rgb_quantization_range_ctrl;
+ 	struct v4l2_ctrl *splitter_width_ctrl;
+ 	struct v4l2_ctrl *test_pattern_ctrl;
++	struct v4l2_ctrl *pixel_rate_ctrl;
++	s64 link_freq_menu[1];
+ 
+ 	struct delayed_work delayed_work_enable_hotplug;
+ 	struct delayed_work delayed_work_enable_format;
+@@ -137,7 +147,7 @@
+ static int tc358840_s_ctrl_detect_tx_5v(struct v4l2_subdev *sd);
+ static void tc358840_init_interrupts(struct v4l2_subdev *sd);
+ static int tc358840_s_dv_timings(
+-	struct v4l2_subdev *sd, struct v4l2_dv_timings *timings);
++	struct v4l2_subdev *sd, unsigned int pad, struct v4l2_dv_timings *timings);
+ static void tc358840_set_csi(struct v4l2_subdev *sd);
+ static void tc358840_set_splitter(struct v4l2_subdev *sd);
+ static int tc358840_set_test_pattern_timing(struct v4l2_subdev *sd,
+@@ -147,107 +157,81 @@
+ 
+ /* --------------- I2C --------------- */
+ 
+-static void i2c_rd(struct v4l2_subdev *sd, u16 reg, u8 *values, u32 n)
+-{
+-	struct tc358840_state *state = to_state(sd);
+-	struct i2c_client *client = state->i2c_client;
+-	int err;
+-	u8 buf[2] = { reg >> 8, reg & 0xff };
+-	struct i2c_msg msgs[] = {
+-		{
+-			.addr = client->addr,
+-			.flags = 0,
+-			.len = 2,
+-			.buf = buf,
+-		},
+-		{
+-			.addr = client->addr,
+-			.flags = I2C_M_RD,
+-			.len = n,
+-			.buf = values,
+-		},
+-	};
+-
+-	err = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
+-	if (err != ARRAY_SIZE(msgs)) {
+-		v4l2_err(sd, "%s: reading register 0x%x from 0x%x failed\n",
+-			__func__, reg, client->addr);
+-	}
+-
+-	if (debug < 3)
+-		return;
+-
+-	switch (n) {
+-	case 1:
+-		v4l2_info(sd, "I2C read 0x%04X = 0x%02X\n", reg, values[0]);
+-		break;
+-	case 2:
+-		v4l2_info(sd, "I2C read 0x%04X = 0x%02X%02X\n",
+-			reg, values[1], values[0]);
+-		break;
+-	case 4:
+-		v4l2_info(sd, "I2C read 0x%04X = 0x%02X%02X%02X%02X\n",
+-			reg, values[3], values[2], values[1], values[0]);
+-		break;
+-	default:
+-		v4l2_info(sd, "I2C read %d bytes from address 0x%04X\n",
+-			n, reg);
+-		break;
++/* The Qualcomm CCI adapter limits message lengths. Split sequential reads;
++ * long writes are accepted only for the receiver's EDID RAM window.
++ * This port is experimental and requires hardware validation. */
++static int i2c_rd(struct v4l2_subdev *sd, u16 reg, u8 *values, u32 n)
++{
++	struct i2c_client *client = to_state(sd)->i2c_client;
++	const struct i2c_adapter_quirks *q = client->adapter->quirks;
++	u32 off = 0, limit = q && q->max_read_len ? q->max_read_len : n;
++
++	memset(values, 0, n);
++	if (READ_ONCE(to_state(sd)->i2c_error))
++		return READ_ONCE(to_state(sd)->i2c_error);
++	if (!n || !limit || n > 0x10000U - reg)
++		return -EINVAL;
++	/* EDID RAM accesses were verified only as one-byte transactions. */
++	if ((reg >= EDID_RAM && (u32)reg + n <= EDID_RAM +
++	     EDID_BLOCK_SIZE * EDID_NUM_BLOCKS_MAX) || n > 4)
++		limit = 1;
++	memset(values, 0, n);
++	while (off < n) {
++		u16 addr = reg + off;
++		u16 len = min_t(u32, n - off, limit);
++		u8 buf[2] = { addr >> 8, addr & 0xff };
++		struct i2c_msg msgs[] = {
++			{ .addr = client->addr, .len = 2, .buf = buf },
++			{ .addr = client->addr, .flags = I2C_M_RD,
++			  .len = len, .buf = values + off },
++		};
++		int ret = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
++		if (ret != ARRAY_SIZE(msgs)) {
++			int error = ret < 0 ? ret : -EIO;
++			v4l2_err(sd, "read 0x%04x failed: %d\n", addr, ret);
++			WRITE_ONCE(to_state(sd)->i2c_error, error);
++			return error;
++		}
++		off += len;
+ 	}
+-
++	return 0;
+ }
+ 
+-static void i2c_wr(struct v4l2_subdev *sd, u16 reg, u8 *values, u32 n)
++static int i2c_wr(struct v4l2_subdev *sd, u16 reg, u8 *values, u32 n)
+ {
+-	struct tc358840_state *state = to_state(sd);
+-	struct i2c_client *client = state->i2c_client;
+-	int err, i;
+-	struct i2c_msg msg;
++	struct i2c_client *client = to_state(sd)->i2c_client;
++	const struct i2c_adapter_quirks *q = client->adapter->quirks;
++	u32 off = 0, max_msg = q && q->max_write_len ? q->max_write_len : I2C_MAX_XFER_SIZE;
+ 	u8 data[I2C_MAX_XFER_SIZE];
+ 
+-	if ((2 + n) > I2C_MAX_XFER_SIZE) {
+-		v4l2_warn(sd, "i2c wr reg=%04x: len=%d is too big!\n",
+-			  reg, 2 + n);
+-		n = I2C_MAX_XFER_SIZE - 2;
+-	}
+-
+-	msg.addr = client->addr;
+-	msg.buf = data;
+-	msg.len = 2 + n;
+-	msg.flags = 0;
+-
+-	data[0] = reg >> 8;
+-	data[1] = reg & 0xff;
+-
+-	for (i = 0; i < n; i++)
+-		data[2 + i] = values[i];
+-
+-	err = i2c_transfer(client->adapter, &msg, 1);
+-	if (err != 1) {
+-		v4l2_err(sd, "%s: writing register 0x%x from 0x%x failed\n",
+-			__func__, reg, client->addr);
+-		return;
+-	}
+-
+-	if (debug < 3)
+-		return;
+-
+-	switch (n) {
+-	case 1:
+-		v4l2_info(sd, "I2C write 0x%04X = 0x%02X\n", reg, data[2]);
+-		break;
+-	case 2:
+-		v4l2_info(sd, "I2C write 0x%04X = 0x%02X%02X\n",
+-			reg, data[3], data[2]);
+-		break;
+-	case 4:
+-		v4l2_info(sd, "I2C write 0x%04X = 0x%02X%02X%02X%02X\n",
+-			reg, data[5], data[4], data[3], data[2]);
+-		break;
+-	default:
+-		v4l2_info(sd, "I2C write %d bytes from address 0x%04X\n",
+-			n, reg);
++	if (READ_ONCE(to_state(sd)->i2c_error))
++		return READ_ONCE(to_state(sd)->i2c_error);
++	max_msg = min_t(u32, max_msg, sizeof(data));
++	if (!n || max_msg <= 2 || n > 0x10000U - reg)
++		return -EINVAL;
++	if (reg >= EDID_RAM && (u32)reg + n <= EDID_RAM +
++	    EDID_BLOCK_SIZE * EDID_NUM_BLOCKS_MAX)
++		max_msg = min_t(u32, max_msg, 3);
++	else if (n > max_msg - 2)
++		return -EOPNOTSUPP;
++	while (off < n) {
++		u16 addr = reg + off;
++		u16 len = min_t(u32, n - off, max_msg - 2);
++		struct i2c_msg msg = { .addr = client->addr, .len = len + 2, .buf = data };
++		int ret;
++		data[0] = addr >> 8;
++		data[1] = addr & 0xff;
++		memcpy(data + 2, values + off, len);
++		ret = i2c_transfer(client->adapter, &msg, 1);
++		if (ret != 1) {
++			int error = ret < 0 ? ret : -EIO;
++			v4l2_err(sd, "write 0x%04x failed: %d\n", addr, ret);
++			WRITE_ONCE(to_state(sd)->i2c_error, error);
++			return error;
++		}
++		off += len;
+ 	}
++	return 0;
+ }
+ 
+ static u8 i2c_rd8(struct v4l2_subdev *sd, u16 reg)
+@@ -542,7 +526,7 @@
+ 
+ 	i2c_rd(sd, PK_AVI_0HEAD, buffer, HDMI_INFOFRAME_SIZE(AVI));
+ 
+-	if (hdmi_infoframe_unpack(&frame, buffer) >= 0)
++	if (hdmi_infoframe_unpack(&frame, buffer, HDMI_INFOFRAME_SIZE(AVI)) >= 0)
+ 		hdmi_infoframe_log(KERN_INFO, dev, &frame);
+ 
+ 	/*
+@@ -552,12 +536,12 @@
+ 	 */
+ 	i2c_rd(sd, PK_VS_0HEAD, buffer, HDMI_INFOFRAME_SIZE(SPD));
+ 
+-	if (hdmi_infoframe_unpack(&frame, buffer) >= 0)
++	if (hdmi_infoframe_unpack(&frame, buffer, sizeof(buffer)) >= 0)
+ 		hdmi_infoframe_log(KERN_INFO, dev, &frame);
+ 
+ 	i2c_rd(sd, PK_SPD_0HEAD, buffer, HDMI_INFOFRAME_SIZE(SPD));
+ 
+-	if (hdmi_infoframe_unpack(&frame, buffer) >= 0)
++	if (hdmi_infoframe_unpack(&frame, buffer, sizeof(buffer)) >= 0)
+ 		hdmi_infoframe_log(KERN_INFO, dev, &frame);
+ }
+ 
+@@ -1150,7 +1134,7 @@
+ 	tc358840_init_interrupts(sd);
+ 
+ 	/* *** Init CSI *** */
+-	tc358840_s_dv_timings(sd, &default_timing);
++	tc358840_s_dv_timings(sd, 0, &default_timing);
+ 
+ 	tc358840_set_ref_clk(sd);
+ 
+@@ -1768,7 +1752,7 @@
+ /* --------------- PAD OPS --------------- */
+ 
+ static int tc358840_get_fmt(struct v4l2_subdev *sd,
+-		struct v4l2_subdev_pad_config *cfg,
++		struct v4l2_subdev_state *cfg,
+ 		struct v4l2_subdev_format *format)
+ {
+ 	struct tc358840_state *state = to_state(sd);
+@@ -1812,7 +1796,7 @@
+ }
+ 
+ static int tc358840_set_fmt(struct v4l2_subdev *sd,
+-		struct v4l2_subdev_pad_config *cfg,
++		struct v4l2_subdev_state *cfg,
+ 		struct v4l2_subdev_format *format)
+ {
+ 	struct tc358840_state *state = to_state(sd);
+@@ -1878,10 +1862,8 @@
+ 	if (edid->start_block + edid->blocks > state->edid_blocks_written)
+ 		edid->blocks = state->edid_blocks_written - edid->start_block;
+ 
+-	i2c_rd(sd, EDID_RAM + (edid->start_block * EDID_BLOCK_SIZE), edid->edid,
+-		   edid->blocks * EDID_BLOCK_SIZE);
+-
+-	return 0;
++	return i2c_rd(sd, EDID_RAM + (edid->start_block * EDID_BLOCK_SIZE),
++		      edid->edid, edid->blocks * EDID_BLOCK_SIZE);
+ }
+ 
+ static int tc358840_s_edid(struct v4l2_subdev *sd,
+@@ -1890,6 +1872,7 @@
+ 	struct tc358840_state *state = to_state(sd);
+ 	u16 edid_len = edid->blocks * EDID_BLOCK_SIZE;
+ 	unsigned int i;
++	u8 verify[EDID_BLOCK_SIZE];
+ 
+ 	v4l2_dbg(2, debug, sd, "%s, pad %d, start block %d, blocks %d\n",
+ 		 __func__, edid->pad, edid->start_block, edid->blocks);
+@@ -1917,9 +1900,24 @@
+ 		return 0;
+ 	}
+ 
+-	for (i = 0; i < edid_len; i += EDID_BLOCK_SIZE)
+-		i2c_wr(sd, EDID_RAM + i, edid->edid + i, EDID_BLOCK_SIZE);
++	for (i = 0; i < edid_len; i += EDID_BLOCK_SIZE) {
++		int ret = i2c_wr(sd, EDID_RAM + i, edid->edid + i, EDID_BLOCK_SIZE);
++		if (ret) {
++			state->edid_blocks_written = 0;
++			return ret;
++		}
++	}
+ 
++	/* Never assert HPD for an EDID that did not read back exactly. */
++	for (i = 0; i < edid_len; i += EDID_BLOCK_SIZE) {
++		int ret = i2c_rd(sd, EDID_RAM + i, verify, EDID_BLOCK_SIZE);
++		if (ret || memcmp(verify, edid->edid + i, EDID_BLOCK_SIZE)) {
++			state->edid_blocks_written = 0;
++			return ret ? ret : -EIO;
++		}
++	}
++	if (state->i2c_error)
++		return state->i2c_error;
+ 	state->edid_blocks_written = edid->blocks;
+ 
+ 	if (tx_5v_power_present(sd))
+@@ -1969,7 +1967,7 @@
+ 	return 0;
+ }
+ 
+-static int tc358840_s_dv_timings(struct v4l2_subdev *sd,
++static int tc358840_s_dv_timings(struct v4l2_subdev *sd, unsigned int pad,
+ 				 struct v4l2_dv_timings *timings)
+ {
+ 	struct tc358840_state *state = to_state(sd);
+@@ -2002,6 +2000,8 @@
+ 	}
+ 
+ 	state->timings = *timings;
++	if (state->pixel_rate_ctrl)
++		v4l2_ctrl_s_ctrl_int64(state->pixel_rate_ctrl, timings->bt.pixelclock);
+ 
+ 	enable_stream(sd, false);
+ 	tc358840_set_csi(sd);
+@@ -2010,7 +2010,7 @@
+ 	return 0;
+ }
+ 
+-static int tc358840_g_dv_timings(struct v4l2_subdev *sd,
++static int tc358840_g_dv_timings(struct v4l2_subdev *sd, unsigned int pad,
+ 				 struct v4l2_dv_timings *timings)
+ {
+ 	struct tc358840_state *state = to_state(sd);
+@@ -2036,7 +2036,7 @@
+ 			tc358840_g_timings_cap(state), NULL, NULL);
+ }
+ 
+-static int tc358840_query_dv_timings(struct v4l2_subdev *sd,
++static int tc358840_query_dv_timings(struct v4l2_subdev *sd, unsigned int pad,
+ 				     struct v4l2_dv_timings *timings)
+ {
+ 	struct tc358840_state *state = to_state(sd);
+@@ -2044,6 +2044,9 @@
+ 
+ 	v4l2_dbg(3, debug, sd, "%s():\n", __func__);
+ 
++	/* With no verified interrupt wiring, advance detection on query. */
++	if (!state->i2c_client->irq)
++		tc358840_format_change(sd);
+ 	ret = tc358840_get_detected_timings(sd, timings);
+ 	if (ret)
+ 		return ret;
+@@ -2077,36 +2080,16 @@
+ 	return 0;
+ }
+ 
+-static int tc358840_g_mbus_config(struct v4l2_subdev *sd,
+-				  struct v4l2_mbus_config *cfg)
++static int tc358840_g_mbus_config(struct v4l2_subdev *sd, unsigned int pad,
++                                  struct v4l2_mbus_config *cfg)
+ {
+-	v4l2_dbg(3, debug, sd, "%s():\n", __func__);
+-
+-	cfg->type = V4L2_MBUS_CSI2;
+-
+-	/* Support for non-continuous CSI-2 clock is missing in the driver */
+-	cfg->flags = V4L2_MBUS_CSI2_CONTINUOUS_CLOCK | V4L2_MBUS_CSI2_CHANNEL_0;
+-
+-	switch (tc358840_num_csi_lanes_in_use(sd)) {
+-	case 1:
+-		cfg->flags |= V4L2_MBUS_CSI2_1_LANE;
+-		break;
+-	case 2:
+-		cfg->flags |= V4L2_MBUS_CSI2_2_LANE;
+-		break;
+-	case 3:
+-		cfg->flags |= V4L2_MBUS_CSI2_3_LANE;
+-		break;
+-	case 4:
+-		cfg->flags |= V4L2_MBUS_CSI2_4_LANE;
+-		break;
+-	default:
++	int lanes = tc358840_num_csi_lanes_in_use(sd);
++	if (pad > 1 || lanes < 1 || lanes > 4)
++		return -EINVAL;
++	cfg->type = V4L2_MBUS_CSI2_DPHY;
++	cfg->bus.mipi_csi2 = to_state(sd)->pdata.endpoint.bus.mipi_csi2;
++	if (cfg->bus.mipi_csi2.num_data_lanes != lanes)
+ 		return -EINVAL;
+-	}
+-
+-	v4l2_dbg(2, debug, sd, "%s: Lanes: 0x%02X\n",
+-		__func__, cfg->flags & 0x0F);
+-
+ 	return 0;
+ }
+ 
+@@ -2281,11 +2264,13 @@
+ {
+ 	v4l2_dbg(3, debug, sd, "%s():\n", __func__);
+ 
+-	return enable_stream(sd, enable);
++	int ret = enable_stream(sd, enable);
++
++	return ret ? ret : READ_ONCE(to_state(sd)->i2c_error);
+ }
+ 
+ static int tc358840_enum_mbus_code(struct v4l2_subdev *sd,
+-				   struct v4l2_subdev_pad_config *cfg,
++				   struct v4l2_subdev_state *cfg,
+ 				   struct v4l2_subdev_mbus_code_enum *code)
+ {
+ 	v4l2_dbg(2, debug, sd, "%s()\n", __func__);
+@@ -2362,10 +2347,6 @@
+ 
+ static struct v4l2_subdev_video_ops tc358840_subdev_video_ops = {
+ 	.g_input_status = tc358840_g_input_status,
+-	.s_dv_timings = tc358840_s_dv_timings,
+-	.g_dv_timings = tc358840_g_dv_timings,
+-	.query_dv_timings = tc358840_query_dv_timings,
+-	.g_mbus_config = tc358840_g_mbus_config,
+ 	.s_stream = tc358840_s_stream,
+ };
+ 
+@@ -2381,6 +2362,10 @@
+ };
+ 
+ static const struct v4l2_subdev_pad_ops tc358840_pad_ops = {
++	.s_dv_timings = tc358840_s_dv_timings,
++	.g_dv_timings = tc358840_g_dv_timings,
++	.query_dv_timings = tc358840_query_dv_timings,
++	.get_mbus_config = tc358840_g_mbus_config,
+ 	.set_fmt = tc358840_set_fmt,
+ 	.get_fmt = tc358840_get_fmt,
+ 	.enum_mbus_code = tc358840_enum_mbus_code,
+@@ -2446,16 +2431,19 @@
+ 		struct i2c_client *client)
+ {
+ 	struct device_node *node = client->dev.of_node;
++	struct device_node *ep;
++	int ret;
+ 	const u32 *property;
+ 
+ 	v4l_dbg(1, debug, client, "Device Tree Parameters:\n");
+ 
+-	pdata->reset_gpio = of_get_named_gpio(node, "reset-gpios", 0);
+-	if (pdata->reset_gpio == 0)
++	ep = of_graph_get_next_endpoint(node, NULL);
++	if (!ep)
+ 		return false;
+-	v4l_dbg(1, debug, client, "reset_gpio = %d\n", pdata->reset_gpio);
+-
+-	if (v4l2_of_parse_endpoint(node, &pdata->endpoint))
++	pdata->endpoint.bus_type = V4L2_MBUS_CSI2_DPHY;
++	ret = v4l2_fwnode_endpoint_parse(of_fwnode_handle(ep), &pdata->endpoint);
++	of_node_put(ep);
++	if (ret || !pdata->endpoint.bus.mipi_csi2.num_data_lanes)
+ 		return false;
+ 
+ 	property = of_get_property(node, "refclk_hz", NULL);
+@@ -2544,12 +2532,6 @@
+ 	pdata->hstxvregcnt = be32_to_cpup(property);
+ 	v4l_dbg(1, debug, client, "hstxvregcnt = %d\n", be32_to_cpup(property));
+ 
+-	property = of_get_property(node, "btacnt", NULL);
+-	if (property == NULL)
+-		return false;
+-	pdata->btacnt = be32_to_cpup(property);
+-	v4l_dbg(1, debug, client, "btacnt = %d\n", be32_to_cpup(property));
+-
+ 	property = of_get_property(node, "pll_prd", NULL);
+ 	if (property == NULL)
+ 		return false;
+@@ -2612,15 +2594,18 @@
+ #endif
+ };
+ 
+-static int tc358840_probe(struct i2c_client *client,
+-			  const struct i2c_device_id *id)
++static int tc358840_probe(struct i2c_client *client)
+ {
+-	u16 irq_mask = MASK_HDMI_INT;
+ 	struct v4l2_dv_timings timings;
+ 	struct tc358840_state *state;
+ 	struct v4l2_ctrl *ctrl;
+ 	struct v4l2_subdev *sd;
+ 	int err;
++	bool entity_initialized = false;
++
++	/* This diagnostic port does not yet support interrupt or CEC lifetime. */
++	if (client->irq || IS_ENABLED(CONFIG_VIDEO_TC358840_CEC))
++		return -EOPNOTSUPP;
+ 
+ 	state = devm_kzalloc(&client->dev,
+ 			     sizeof(struct tc358840_state), GFP_KERNEL);
+@@ -2648,25 +2633,25 @@
+ 
+ 	v4l2_i2c_subdev_init(sd, client, &tc358840_ops);
+ 	mutex_init(&state->confctl_mutex);
++	INIT_DELAYED_WORK(&state->delayed_work_enable_hotplug,
++			tc358840_delayed_work_enable_hotplug);
++	INIT_DELAYED_WORK(&state->delayed_work_enable_format,
++			tc358840_delayed_work_enable_format);
+ 
+-	/* Release System Reset (pin K8) */
+-	v4l2_dbg(1, debug, sd, "Releasing System Reset (gpio 0x%04X)\n",
+-		 state->pdata.reset_gpio);
+-	if (!gpio_is_valid(state->pdata.reset_gpio)) {
+-		v4l_err(client, "Reset GPIO is invalid!\n");
+-		return state->pdata.reset_gpio;
+-	}
+-	err = devm_gpio_request_one(&client->dev, state->pdata.reset_gpio,
+-					GPIOF_OUT_INIT_HIGH, "tc358840-reset");
+-	if (err) {
+-		dev_err(&client->dev,
+-			"Failed to request Reset GPIO 0x%04X: %d\n",
+-			state->pdata.reset_gpio, err);
+-		return err;
++	/* Assert the active-low reset described by firmware, then release it. */
++	{
++		struct gpio_desc *reset = devm_gpiod_get(&client->dev, "reset",
++						      GPIOD_OUT_HIGH);
++		if (IS_ERR(reset))
++			return dev_err_probe(&client->dev, PTR_ERR(reset),
++					     "reset GPIO\n");
++		usleep_range(1000, 2000);
++		gpiod_set_value_cansleep(reset, 0);
++		msleep(30);
+ 	}
+ 
+ 	/*  */
+-	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA))
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
+ 		return -EIO;
+ 	v4l_info(client, "Chip found @ 7h%02X (%s)\n",
+ 		client->addr, client->adapter->name);
+@@ -2687,11 +2672,29 @@
+ 		return err;
+ 	}
+ 	state->cec_adap->available_log_addrs = CEC_MAX_LOG_ADDRS;
+-	irq_mask |= MASK_CEC_RINT | MASK_CEC_TINT;
+ #endif
+ 
++	if (pll_fbd_override >= 0)
++		state->pdata.pll_fbd = pll_fbd_override;
++	if (pll_frs_override >= 0)
++		state->pdata.pll_frs = pll_frs_override;
++	/* CSI D-PHY link frequency is half the configured serial bit rate. */
++	if (state->pdata.refclk_hz < 40000000 ||
++	    state->pdata.refclk_hz > 50000000 || state->pdata.pll_prd > 15 ||
++	    state->pdata.pll_fbd > 255 || state->pdata.pll_frs > 3)
++		return -EINVAL;
++	state->link_freq_menu[0] = get_hsck_freq(&state->pdata) / 2;
++
+ 	/* Control Handlers */
+-	v4l2_ctrl_handler_init(&state->hdl, 7);
++	v4l2_ctrl_handler_init(&state->hdl, 9);
++	ctrl = v4l2_ctrl_new_int_menu(&state->hdl, NULL, V4L2_CID_LINK_FREQ,
++				      0, 0, state->link_freq_menu);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	state->pixel_rate_ctrl = v4l2_ctrl_new_std(&state->hdl, NULL,
++			V4L2_CID_PIXEL_RATE, 1, 300000000, 1, 148500000);
++	if (state->pixel_rate_ctrl)
++		state->pixel_rate_ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+ 
+ 	state->detect_tx_5v_ctrl = v4l2_ctrl_new_std(&state->hdl, NULL,
+ 			V4L2_CID_DV_RX_POWER_PRESENT, 0, 1, 0, 0);
+@@ -2733,16 +2736,19 @@
+ 		goto err_hdl;
+ 	}
+ 
+-	INIT_DELAYED_WORK(&state->delayed_work_enable_hotplug,
+-			tc358840_delayed_work_enable_hotplug);
+-	INIT_DELAYED_WORK(&state->delayed_work_enable_format,
+-			tc358840_delayed_work_enable_format);
+-
+ 	/* Initial Setup */
+ 	state->mbus_fmt_code = MEDIA_BUS_FMT_UYVY8_1X16;
+ 	tc358840_initial_setup(sd);
++	if (state->i2c_error) {
++		err = state->i2c_error;
++		goto err_hdl;
++	}
+ 
+ 	tc358840_set_csi_mbus_config(sd);
++	if (state->i2c_error) {
++		err = state->i2c_error;
++		goto err_hdl;
++	}
+ 
+ 	/* Get interrupt */
+ 	if (client->irq) {
+@@ -2757,7 +2763,11 @@
+ 		}
+ 	}
+ 
+-	v4l2_ctrl_handler_setup(sd->ctrl_handler);
++	err = v4l2_ctrl_handler_setup(sd->ctrl_handler);
++	if (err || state->i2c_error) {
++		err = err ? err : state->i2c_error;
++		goto err_hdl;
++	}
+ 
+ 	v4l2_info(sd, "%s found @ 7h%02X (%s)\n", client->name,
+ 		  client->addr, client->adapter->name);
+@@ -2766,17 +2776,19 @@
+ 	sd->internal_ops = &tc358840_subdev_internal_ops;
+ 	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS;
+ #if defined(CONFIG_MEDIA_CONTROLLER)
++	sd->entity.function = MEDIA_ENT_F_VID_IF_BRIDGE;
+ 	state->pad[0].flags = MEDIA_PAD_FL_SOURCE;
+ 	state->pad[1].flags = MEDIA_PAD_FL_SOURCE;
+ 	sd->entity.ops = &tc358840_media_ops;
+ 	err = media_entity_pads_init(&sd->entity, 2, state->pad);
+ 	if (err < 0) {
+ 		dev_err(&client->dev, "unable to init media entity\n");
+-		return err;
++		goto err_hdl;
+ 	}
++	entity_initialized = true;
+ #endif
+ 
+-	err = cec_register_adapter(state->cec_adap);
++	err = cec_register_adapter(state->cec_adap, &client->dev);
+ 	if (err < 0) {
+ 		pr_err("%s: failed to register the cec device\n", __func__);
+ 		cec_delete_adapter(state->cec_adap);
+@@ -2787,12 +2799,19 @@
+ 	state->found_signal = !tc358840_get_detected_timings(sd, &timings);
+ 	if (state->found_signal) {
+ 		state->timings = timings;
++		if (state->pixel_rate_ctrl)
++			v4l2_ctrl_s_ctrl_int64(state->pixel_rate_ctrl, timings.bt.pixelclock);
+ 		state->found_stable_signal = true;
+ 	}
+-	tc358840_enable_interrupts(sd, tx_5v_power_present(sd));
+ 	cec_s_phys_addr(state->cec_adap, 0, false);
+ 
+-	i2c_wr16(sd, INTMASK, ~irq_mask & 0x0F3F);
++	/* No interrupt is wired for this diagnostic: leave it masked. */
++	i2c_wr16(sd, INTMASK, MASK_INT_STATUS_MASK_ALL);
++	if (state->i2c_error) {
++		err = state->i2c_error;
++		cec_unregister_adapter(state->cec_adap);
++		goto err_hdl;
++	}
+ 
+ 	err = v4l2_async_register_subdev(sd);
+ 	if (err == 0)
+@@ -2800,24 +2819,29 @@
+ 
+ 	cec_unregister_adapter(state->cec_adap);
+ err_hdl:
++	cancel_delayed_work_sync(&state->delayed_work_enable_format);
++	cancel_delayed_work_sync(&state->delayed_work_enable_hotplug);
++	if (entity_initialized)
++		media_entity_cleanup(&sd->entity);
+ 	v4l2_ctrl_handler_free(&state->hdl);
+ 	return err;
+ }
+ 
+-static int tc358840_remove(struct i2c_client *client)
++static void tc358840_remove(struct i2c_client *client)
+ {
+ 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+ 	struct tc358840_state *state = to_state(sd);
+ 
+ 	v4l_dbg(1, debug, client, "%s()\n", __func__);
+ 
++	v4l2_async_unregister_subdev(sd);
+ 	cancel_delayed_work_sync(&state->delayed_work_enable_format);
+ 	cancel_delayed_work_sync(&state->delayed_work_enable_hotplug);
++	cec_unregister_adapter(state->cec_adap);
+ #if defined(CONFIG_MEDIA_CONTROLLER)
+ 	media_entity_cleanup(&sd->entity);
+ #endif
+-	cec_unregister_adapter(state->cec_adap);
+-	return 0;
++	v4l2_ctrl_handler_free(&state->hdl);
+ }
+ 
+ static const struct i2c_device_id tc358840_id[] = {
+--- a/tc358840.h
++++ b/tc358840.h
+@@ -43,7 +43,7 @@
+ 	/* GPIOs */
+ 	int reset_gpio;		/* Pin K8 */
+ 
+-	struct v4l2_of_endpoint endpoint;
++	struct v4l2_fwnode_endpoint endpoint;
+ 
+ 	/* System clock connected to REFCLK (pin K9) */
+ 	u32 refclk_hz;		/* 40 - 50 MHz */

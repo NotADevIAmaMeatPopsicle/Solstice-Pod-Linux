@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Diagnostic-only addition to the SP8096 device tree. Do not use in release DTBs. */
+
+&cci {
+	status = "okay";
+};
+
+&cci_i2c0 {
+	clock-frequency = <100000>;
+
+	hdmi-id@f {
+		compatible = "mersive,sp8096-hdmi-id-probe";
+		reg = <0x0f>;
+		reset-gpios = <&tlmm 30 GPIO_ACTIVE_LOW>;
+	};
+};

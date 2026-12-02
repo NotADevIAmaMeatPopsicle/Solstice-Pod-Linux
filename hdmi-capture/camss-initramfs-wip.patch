@@ -1,0 +1,33 @@
+--- a/init
++++ b/init
+@@ -29,17 +29,19 @@
+ if [ -n "$ROOTDEV" ]; then
+     echo "sp8096-init: Mounting persistent rootfs $ROOTDEV (LABEL=SP8096_ROOT)..."
+     if mount -t ext4 -o rw,noatime "$ROOTDEV" /newroot && { [ -x /newroot/lib/systemd/systemd ] || [ -x /newroot/sbin/init ]; }; then
+-        if [ -f /mods.tar.gz ] && [ -f /mods.sha256 ]; then
+-            WANT="$(cat /mods.sha256)"
+-            HAVE="$(cat /newroot/lib/modules/6.12.22-dirty/.mods.sha256 2>/dev/null || true)"
+-            if [ "$WANT" != "$HAVE" ]; then
+-                echo "sp8096-init: Syncing kernel modules ($WANT)..."
+-                rm -rf /newroot/lib/modules/6.12.22-dirty
+-                mkdir -p /newroot/lib/modules
+-                tar -xzf /mods.tar.gz -C /newroot/lib/modules
+-                echo "$WANT" > /newroot/lib/modules/6.12.22-dirty/.mods.sha256
+-                sync
+-            fi
++        # Diagnostic modules live in a tmpfs, never in the persistent root.
++        if ! mount -t tmpfs -o size=512m tmpfs /newroot/run; then
++            echo "sp8096-camss: cannot mount temporary module storage"
++            exec /bin/sh
++        fi
++        mkdir -p /newroot/run/sp8096-modules
++        if ! tar -xzf /camss-modules.tar.gz -C /newroot/run/sp8096-modules; then
++            echo "sp8096-camss: cannot extract temporary modules"
++            exec /bin/sh
++        fi
++        if ! mount --bind /newroot/run/sp8096-modules/6.12.22-dirty /newroot/lib/modules/6.12.22-dirty; then
++            echo "sp8096-camss: cannot bind temporary modules"
++            exec /bin/sh
+         fi
+         mount --move /dev /newroot/dev 2>/dev/null || true
+         mount --move /proc /newroot/proc 2>/dev/null || true

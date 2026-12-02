@@ -1,0 +1,116 @@
+--- a/drivers/media/platform/qcom/camss/camss-vfe.h
++++ b/drivers/media/platform/qcom/camss/camss-vfe.h
+@@ -161,6 +161,8 @@
+ 	struct camss_video_ops video_ops;
+ 	struct device *genpd;
+ 	struct device_link *genpd_link;
++	struct mutex genpd_lock;
++	unsigned int genpd_users;
+ };
+ 
+ struct camss_subdev_resources;
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -597,29 +597,41 @@
+ 	if (!vfe->genpd)
+ 		return;
+ 
+-	device_link_del(vfe->genpd_link);
+-	vfe->genpd_link = NULL;
++	mutex_lock(&vfe->genpd_lock);
++	if (WARN_ON(!vfe->genpd_users))
++		goto out;
++	if (--vfe->genpd_users == 0) {
++		device_link_del(vfe->genpd_link);
++		vfe->genpd_link = NULL;
++	}
++out:
++	mutex_unlock(&vfe->genpd_lock);
+ }
+ 
+-/*
+- * vfe_pm_domain_on - Enable power domains specific to this VFE.
+- * @vfe: VFE Device
+- */
++/* Hold the same VFE domain link across overlapping ISPIF and VFE users. */
+ int vfe_pm_domain_on(struct vfe_device *vfe)
+ {
+ 	struct camss *camss = vfe->camss;
++	int ret = 0;
+ 
+ 	if (!vfe->genpd)
+ 		return 0;
+ 
+-	vfe->genpd_link = device_link_add(camss->dev, vfe->genpd,
+-					  DL_FLAG_STATELESS |
+-					  DL_FLAG_PM_RUNTIME |
+-					  DL_FLAG_RPM_ACTIVE);
+-	if (!vfe->genpd_link)
+-		return -EINVAL;
+-
+-	return 0;
++	mutex_lock(&vfe->genpd_lock);
++	if (!vfe->genpd_users) {
++		vfe->genpd_link = device_link_add(camss->dev, vfe->genpd,
++						  DL_FLAG_STATELESS |
++						  DL_FLAG_PM_RUNTIME |
++						  DL_FLAG_RPM_ACTIVE);
++		if (!vfe->genpd_link) {
++			ret = -EINVAL;
++			goto out;
++		}
++	}
++	vfe->genpd_users++;
++out:
++	mutex_unlock(&vfe->genpd_lock);
++	return ret;
+ }
+ 
+ static int vfe_match_clock_names(struct vfe_device *vfe,
+@@ -1586,6 +1598,8 @@
+ 			clock->freq[j] = res->clock_rate[i][j];
+ 	}
+ 
++	mutex_init(&vfe->genpd_lock);
++	vfe->genpd_users = 0;
+ 	mutex_init(&vfe->power_lock);
+ 	vfe->power_count = 0;
+ 
+@@ -1833,6 +1847,7 @@
+ {
+ 	int i;
+ 
++	mutex_destroy(&vfe->genpd_lock);
+ 	mutex_destroy(&vfe->power_lock);
+ 	mutex_destroy(&vfe->stream_lock);
+ 
+--- a/drivers/media/platform/qcom/camss/camss-ispif.c
++++ b/drivers/media/platform/qcom/camss/camss-ispif.c
+@@ -329,13 +329,13 @@
+ 
+ 	ret = camss_pm_domain_on(camss, PM_DOMAIN_VFE1);
+ 	if (ret < 0)
+-		return ret;
++		goto off_vfe0;
+ 
+ 	ret = camss_enable_clocks(ispif->nclocks_for_reset,
+ 				  ispif->clock_for_reset,
+ 				  camss->dev);
+ 	if (ret < 0)
+-		return ret;
++		goto off_vfe1;
+ 
+ 	ret = ispif_vfe_reset(ispif, vfe_id);
+ 	if (ret)
+@@ -343,8 +343,10 @@
+ 
+ 	camss_disable_clocks(ispif->nclocks_for_reset, ispif->clock_for_reset);
+ 
+-	camss_pm_domain_off(camss, PM_DOMAIN_VFE0);
++off_vfe1:
+ 	camss_pm_domain_off(camss, PM_DOMAIN_VFE1);
++off_vfe0:
++	camss_pm_domain_off(camss, PM_DOMAIN_VFE0);
+ 
+ 	return ret;
+ }

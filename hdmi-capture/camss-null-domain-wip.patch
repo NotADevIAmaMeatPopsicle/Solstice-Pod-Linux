@@ -1,0 +1,12 @@
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -2199,7 +2199,8 @@
+ 	if (camss->genpd_link)
+ 		device_link_del(camss->genpd_link);
+ 
+-	dev_pm_domain_detach(camss->genpd, true);
++	if (camss->genpd)
++		dev_pm_domain_detach(camss->genpd, true);
+ }
+ 
+ /*
