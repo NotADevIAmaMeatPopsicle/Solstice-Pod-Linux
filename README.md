@@ -3,6 +3,7 @@
 Mainline Linux `6.12.22` LTS port for the **Mersive Solstice Pod Gen3** (`SP8096` / Qualcomm `APQ8096` / `MSM8996`), supporting Debian 12 desktop/server operation and live front-panel **1080p60 HDMI video + 48 kHz stereo audio capture** via the onboard Toshiba `TC358840` HDMI-to-CSI2 bridge.
 
 For the Android 15 (LineageOS 22.2) port, see **[Solstice-Pod-Android](https://github.com/NotADevIAmaMeatPopsicle/Solstice-Pod-Android)**.  
+For the open-source collaboration, HDMI-IN, digital signage, BYOM & fleet app suite, see **[OpenPod](https://github.com/NotADevIAmaMeatPopsicle/OpenPod)**.  
 For the cross-platform Rust flashing/backup utility, see **[Pod-Patcher](https://github.com/NotADevIAmaMeatPopsicle/Pod-Patcher)**.
 
 ## Hardware Status (Verified on SP8096 Hardware)
