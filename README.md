@@ -25,6 +25,7 @@ For the cross-platform Rust flashing/backup utility, see **[Pod-Patcher](https:/
 - `patches/` — Baseline SP8096 mainline 6.12 kernel patches (`0001`–`0005`)
 - `hdmi-capture/` — `TC358840` Linux 6.12 RFC port patch, `qcom-camss` power-domain/entity/cleanup fixes, `apq8096` `QUATERNARY_MI2S_TX` slave audio patch, capture helper scripts, and detailed bring-up log (`hdmi-capture/README.md`)
 - `hdmi-id-probe/` — Read-only CCI0 ID probe and EDID fixture generator (`make-audio-test-edid.py`, `edid-decode` conformant)
+- `docs/CLUSTER.md` — Multi-Pod Docker Swarm & OpenMPI clustering guide (blank `AR8151` EEPROM MAC fix, native eMMC vs. USB 3.0 storage tradeoffs, and 5-Pod / 20-core scaling benchmarks)
 
 ## Live HDMI A/V Capture Pipeline (Linux 6.12)
 

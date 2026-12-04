@@ -1,0 +1,79 @@
+name: Repo Hygiene & DCO
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify DCO Signed-off-by on PR commits
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          BAD=0
+          for c in $(git rev-list "$BASE..$HEAD"); do
+            if ! git log -1 --format=%B "$c" | grep -qE '^Signed-off-by: .+ <.+@.+>$'; then
+              echo "Missing DCO Signed-off-by trailer in commit $c"
+              BAD=1
+            fi
+          done
+          exit "$BAD"
+
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Python syntax
+        run: |
+          python3 -m py_compile hdmi-id-probe/*.py
+
+      - name: Check Bash/POSIX shell syntax
+        run: |
+          for f in initramfs/*.sh hdmi-capture/*.sh; do
+            echo "Checking $f"
+            sh -n "$f"
+          done
+
+      - name: Enforce LF line endings on Linux files
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          bad = []
+          exts = {".sh", ".patch", ".py", ".dts", ".dtsi", ".c", ".h"}
+          for p in pathlib.Path(".").rglob("*"):
+              if ".git" in p.parts or not p.is_file():
+                  continue
+              if p.suffix in exts and b"\r\n" in p.read_bytes():
+                  bad.append(str(p))
+          if bad:
+              print("CRLF found in Linux files:", bad)
+              sys.exit(1)
+          print("All Linux files use LF line endings.")
+          PY
+
+      - name: Block accidental binary blobs, dumps, and keys
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          forbidden = {".img", ".simg", ".raw", ".bin", ".ko", ".apk", ".zip", ".pem", ".key", ".pk8", ".so", ".dtb"}
+          bad = [
+              str(p) for p in pathlib.Path(".").rglob("*")
+              if ".git" not in p.parts and p.is_file() and p.suffix.lower() in forbidden
+          ]
+          if bad:
+              print("Forbidden binary/key files detected:", bad)
+              sys.exit(1)
+          print("No forbidden binaries or keys found.")
+          PY

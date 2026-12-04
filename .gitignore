@@ -1,7 +1,9 @@
 # Build outputs and binary images
 out/
 out-linux612/
+pod-backups/
 *.img
+*.simg
 *.dtb
 *.ko
 *.o
@@ -12,7 +14,12 @@ out-linux612/
 *.raw
 *.wav
 *.png
+!docs/images/*.png
+!docs/images/*.jpg
 *.log
+*.pem
+*.key
+*.pk8
 *.tar.gz
 *.cpio.gz
 __pycache__/
