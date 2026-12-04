@@ -1,10 +1,9 @@
-# Contributing & Safety Contract
+# Contributing
 
-Contributions to **Solstice-Pod-Linux** are welcome. Before opening a pull request or testing changes on a Mersive Solstice Pod Gen3 (`SP8096`), follow these rules:
+Contributions to **Solstice-Pod-Linux** are welcome. Please keep the following guidelines in mind when opening a pull request:
 
 1. **Developer Certificate of Origin (DCO):** Every commit must include a `Signed-off-by:` trailer certifying that you have the right to submit the contribution under this repository's license (`git commit -s`). See [developercertificate.org](https://developercertificate.org/).
-2. **RAM-boot first, always:** Never `fastboot flash boot` an untested kernel or DTB. Verify boot and recovery via `fastboot boot` first.
-3. **Enforce the bootloader image ceiling:** The uncompressed ARM64 kernel `text_offset + image_size` must remain `< 0x2000000` (32 MiB) for the stock LK bootloader.
-4. **Never commit private or proprietary data:** Keep raw partition dumps, firmware blobs (`NON-HLOS.bin`, `adsp.mbn`, `venus.mbn`, QCA6174 blobs), device serial numbers, factory MAC addresses, personal LAN IPs, Wi-Fi credentials, and private keys out of git.
-5. **Document real hardware tests:** Only mark a subsystem "Working" after verified live hardware testing (including cold eMMC boot for persistent changes).
-6. **Line endings:** Use LF (`\n`) for Linux scripts, patches, DTS/DTSI, C/Python sources, YAML, and Markdown.
+2. **Kernel testing & layout checks:** Test custom kernels and DTBs with `fastboot boot` (RAM boot) before flashing eMMC, and keep the uncompressed ARM64 kernel `text_offset + image_size` below the stock LK bootloader's `0x2000000` (32 MiB) limit.
+3. **No proprietary blobs or private data:** Do not commit raw partition dumps, firmware blobs (`NON-HLOS.bin`, `adsp.mbn`, `venus.mbn`, QCA6174 blobs), device serial numbers, factory MAC addresses, personal LAN IPs, Wi-Fi credentials, or private keys.
+4. **Hardware verification:** Only mark a subsystem "Working" after verifying it on physical `SP8096` hardware (including cold eMMC boot for persistent changes).
+5. **Line endings:** Use LF (`\n`) for Linux scripts, patches, DTS/DTSI, C/Python sources, YAML, and Markdown.

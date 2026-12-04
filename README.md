@@ -23,9 +23,9 @@ For the cross-platform Rust flashing/backup utility, see **[Pod-Patcher](https:/
 - `config/` — Mainline Linux 6.12 kernel defconfig (`sp8096_mainline_defconfig`)
 - `initramfs/` — Initramfs init script (`initramfs-init.sh`)
 - `patches/` — Baseline SP8096 mainline 6.12 kernel patches (`0001`–`0005`)
-- `hdmi-capture/` — `TC358840` Linux 6.12 RFC port patch, `qcom-camss` power-domain/entity/cleanup fixes, `apq8096` `QUATERNARY_MI2S_TX` slave audio patch, capture helper scripts, and detailed bring-up log (`hdmi-capture/README.md`)
+- `hdmi-capture/` — `TC358840` Linux 6.12 RFC port patch, `qcom-camss` power-domain/entity/cleanup fixes, `apq8096` `QUATERNARY_MI2S_TX` slave audio patch, capture helper scripts, and technical guide (`hdmi-capture/README.md`)
 - `hdmi-id-probe/` — Read-only CCI0 ID probe and EDID fixture generator (`make-audio-test-edid.py`, `edid-decode` conformant)
-- `docs/CLUSTER.md` — Multi-Pod Docker Swarm & OpenMPI clustering guide (blank `AR8151` EEPROM MAC fix, native eMMC vs. USB 3.0 storage tradeoffs, and 5-Pod / 20-core scaling benchmarks)
+- `docs/CLUSTER.md` & `docs/index.html` — 5-Pod bare-metal cluster guide & showcase (blank `AR8151` EEPROM MAC fix, native eMMC unlock vs. USB 3.0 storage tradeoffs, Docker Swarm `mode=ingress` + Portainer CE, OpenMPI 4.02×/3.86× scaling, and `llama.cpp` `GGML_RPC` benchmarks)
 
 ## Live HDMI A/V Capture Pipeline (Linux 6.12)
 
