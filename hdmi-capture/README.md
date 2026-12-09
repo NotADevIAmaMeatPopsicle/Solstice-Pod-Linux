@@ -16,18 +16,18 @@
 ## Files in This Directory
 
 ### Kernel Patches & Device Tree
-- `tc358840-rfc-linux612-wip.patch` — Ports the 14 November 2016 GPLv2 [TC358840 RFC v2 by Armin Weiss and Hans Verkuil](https://lwn.net/Articles/706370/) (`tc358840.c`, `tc358840.h`, with upstream `tc358840_regs.h` beside them) to Linux 6.12 V4L2 APIs. Includes bounded CCI transfers, single-byte EDID RAM writes, active-low GPIO reset, `MEDIA_ENT_F_VID_IF_BRIDGE` entity type, optional `pll_fbd_override`/`pll_frs_override` module parameters, and audio control refresh in `log_status`. Upstream copyright and GPLv2 notices are preserved.
-- `camss-vfe-domain-refcount.patch` — Serializes and reference-counts shared `vfe_pm_domain` device links between VFE power-up and ISPIF reset, preventing a NULL pointer dereference in `device_link_del()` on stream close.
-- `camss-csiphy-domain-wip.patch` — Holds the `VFE0` power domain across `CSIPHY` power-up on MSM8996 so `camss_top_ahb_clk` enables cleanly.
-- `camss-bridge-and-cleanup-wip.patch` — Allows `camss_find_sensor()` to match `MEDIA_ENT_F_VID_IF_BRIDGE` (in addition to `MEDIA_ENT_F_CAM_SENSOR`) so CAMSS can query `TC358840`'s CSI-2 link frequency, and guards `camss_genpd_cleanup()` against detaching an unset `camss->genpd` on MSM8996.
-- `camss-null-domain-wip.patch` — Standalone MSM8996 `camss_genpd_cleanup()` NULL guard (also folded into `camss-bridge-and-cleanup-wip.patch`).
-- `apq8096-quat-mi2s-tx-wip.patch` — Adds the `HDMI-IN` (`QUATERNARY_MI2S_TX`) slave capture backend and `HDMI In` DAPM route to `sound/soc/qcom/apq8096.c`.
-- `bridge-diagnostic.dtsi` — Device tree fragment wiring `TC358840` (`0x0f`, `pll_fbd = <59>`), `qcom-camss` (`CSIPHY0`), `vfe_smmu`, and `QUATERNARY_MI2S_TX` (`gpio57`–`gpio60`).
-- `camss-diagnostic.dtsi` / `camss-initramfs-wip.patch` — Standalone CAMSS bring-up DTSI (used for CSID0 test-pattern generator testing) and temporary tmpfs module-overlay initramfs patch for RAM-boot testing.
+- `tc358840-rfc-linux612-wip.patch`: Ports the 14 November 2016 GPLv2 [TC358840 RFC v2 by Armin Weiss and Hans Verkuil](https://lwn.net/Articles/706370/) (`tc358840.c`, `tc358840.h`, with upstream `tc358840_regs.h` beside them) to Linux 6.12 V4L2 APIs. Includes bounded CCI transfers, single-byte EDID RAM writes, active-low GPIO reset, `MEDIA_ENT_F_VID_IF_BRIDGE` entity type, optional `pll_fbd_override`/`pll_frs_override` module parameters, and audio control refresh in `log_status`. Upstream copyright and GPLv2 notices are preserved.
+- `camss-vfe-domain-refcount.patch`: Serializes and reference-counts shared `vfe_pm_domain` device links between VFE power-up and ISPIF reset, preventing a NULL pointer dereference in `device_link_del()` on stream close.
+- `camss-csiphy-domain-wip.patch`: Holds the `VFE0` power domain across `CSIPHY` power-up on MSM8996 so `camss_top_ahb_clk` enables cleanly.
+- `camss-bridge-and-cleanup-wip.patch`: Allows `camss_find_sensor()` to match `MEDIA_ENT_F_VID_IF_BRIDGE` (in addition to `MEDIA_ENT_F_CAM_SENSOR`) so CAMSS can query `TC358840`'s CSI-2 link frequency, and guards `camss_genpd_cleanup()` against detaching an unset `camss->genpd` on MSM8996.
+- `camss-null-domain-wip.patch`: Standalone MSM8996 `camss_genpd_cleanup()` NULL guard (also folded into `camss-bridge-and-cleanup-wip.patch`).
+- `apq8096-quat-mi2s-tx-wip.patch`: Adds the `HDMI-IN` (`QUATERNARY_MI2S_TX`) slave capture backend and `HDMI In` DAPM route to `sound/soc/qcom/apq8096.c`.
+- `bridge-diagnostic.dtsi`: Device tree fragment wiring `TC358840` (`0x0f`, `pll_fbd = <59>`), `qcom-camss` (`CSIPHY0`), `vfe_smmu`, and `QUATERNARY_MI2S_TX` (`gpio57`–`gpio60`).
+- `camss-diagnostic.dtsi` / `camss-initramfs-wip.patch`: Standalone CAMSS bring-up DTSI (used for CSID0 test-pattern generator testing) and temporary tmpfs module-overlay initramfs patch for RAM-boot testing.
 
 ### Capture & Diagnostic Helper Scripts
-- `capture-once.sh` — Configures the `TC358840 → CSIPHY0 → CSID0 → ISPIF0 → VFE0 RDI0` pipeline, captures one `1920×1080` UYVY frame, verifies the exact `4,147,200`-byte length, hashes the output, and clears links.
-- `rescue-readonly-stage.sh`, `rescue-load-camss.sh`, `rescue-network.sh` — Initramfs diagnostic helpers used during early RAM-boot testing without modifying persistent root storage.
+- `capture-once.sh`: Configures the `TC358840 → CSIPHY0 → CSID0 → ISPIF0 → VFE0 RDI0` pipeline, captures one `1920×1080` UYVY frame, verifies the exact `4,147,200`-byte length, hashes the output, and clears links.
+- `rescue-readonly-stage.sh`, `rescue-load-camss.sh`, `rescue-network.sh`: Initramfs diagnostic helpers used during early RAM-boot testing without modifying persistent root storage.
 
 ## EDID Fixture & Live Capture Usage
 
@@ -60,4 +60,4 @@ arecord -D hw:0,2 -f S16_LE -r 48000 -c 2 -d 3 /tmp/hdmi_in.wav
 
 - **Video:** Sustained 240-frame `1920×1080` UYVY streaming at **59.98 fps** (`4,147,200` bytes/frame), visually verified full-color output with zero tearing, stride errors, overflows, or SMMU faults.
 - **Audio:** Simultaneous 3.0 s stereo capture (`144,000` frames @ `48 kHz`, `S16_LE`) verified against a `440 Hz` (L) / `660 Hz` (R) source tone (Left `440.0 Hz`, peak `16000`, RMS `11313.3`; Right `660.0 Hz`, peak `16000`, RMS `11313.3`).
-- **Known limits:** Unencrypted HDMI sources only (no HDCP decryption). Dynamic runtime integration with live browser MJPEG streaming and EDID switching (`1080p60-audio`, `720p60-audio`, `vga-640x480`) is implemented in [OpenPod](https://github.com/NotADevIAmaMeatPopsicle/OpenPod).
+- **Known limits:** Unencrypted HDMI sources only (no HDCP decryption). Dynamic EDID loading and live video/audio streaming use standard V4L2/ALSA (`v4l2-ctl`, `media-ctl`, `arecord`) or FFmpeg pipelines on Linux 6.12.

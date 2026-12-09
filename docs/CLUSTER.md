@@ -6,9 +6,9 @@ Multiple reclaimed **Mersive Solstice Pod Gen3 (`SP8096`)** units running Mainli
 | :---: | :---: |
 | ![Five reclaimed Mersive Solstice Pod Gen3 units on the ESD test bench](images/cluster-bench-5pods.jpg) | ![SP8096 5-Pod cluster architecture across PoE+ Gigabit Ethernet](images/cluster-architecture.png) |
 
-| Live Sanitized Cluster Readout | Verified Scaling, RAM Split & Thermal Benchmarks |
+| Live Cluster Readout | Verified Scaling, RAM Split & Thermal Benchmarks |
 | :---: | :---: |
-| ![Live sanitized terminal readout of 5-node Docker Swarm, Portainer CE, llama.cpp RPC devices, storage, and temps](images/cluster-live-terminal.png) | ![Four-panel chart of OpenMPI scaling, Qwen2.5-7B RAM sharding, worker eMMC unlock, and Swarm ingress round-robin](images/cluster-benchmarks.png) |
+| ![Live terminal readout of 5-node Docker Swarm, Portainer CE, llama.cpp RPC devices, storage, and temps](images/cluster-live-terminal.png) | ![Four-panel chart of OpenMPI scaling, Qwen2.5-7B RAM sharding, worker eMMC unlock, and Swarm ingress round-robin](images/cluster-benchmarks.png) |
 
 ## Hardware & Capacity Baseline (Verified on 5 Pods)
 
@@ -114,7 +114,7 @@ Each SP8096's 14.7 GiB internal eMMC has two large unused partitions alongside `
 Cross-compiling `llama.cpp` as static **ARMv8.0-A** binaries (`-DGGML_RPC=ON -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DCMAKE_C_FLAGS="-O3 -march=armv8-a" -DCMAKE_CXX_FLAGS="-O3 -march=armv8-a"`) allows pooling RAM across all 5 Pods (`~18.2 GiB` combined) using `ggml-rpc-server -H 0.0.0.0 -p 50052 -t 4 -c` (with `XDG_CACHE_HOME=/data/llama-cache`) on workers `#2`–`#5`:
 
 - **`Qwen2.5-0.5B-Instruct` (`Q4_K_M`, `469 MiB`):** Verified coherent English output across all 5 Pods via `--rpc` (`RPC0`–`RPC3`) at **`6.61 tok/s` prompt / `4.47 tok/s` generation** (local 1-Pod baseline: `10.07 / 6.79 tok/s`).
-- **`Qwen2.5-7B-Instruct` (`Q4_K_M`, `4.47 GiB` — exceeds any single Pod's `3.6 GiB` RAM):** Verified `29/29` layers (`4,460 MiB`) distributed cleanly across all 5 Pods (`292 / 1,086 / 910 / 910 / 1,262 MiB`, `45–53 °C`, `0.46 tok/s` prompt / `0.35 tok/s` generation, zero OOM). Note: offloading untied `output.weight` to `RPC3` (`-ngl 29`) produced garbled tokens on `7B`; testing `-ngl 28` (keeping `output.weight` on local CPU) is the next debug step.
+- **`Qwen2.5-7B-Instruct` (`Q4_K_M`, `4.47 GiB`, exceeding any single Pod's `3.6 GiB` RAM):** Verified `29/29` layers (`4,460 MiB`) distributed cleanly across all 5 Pods (`292 / 1,086 / 910 / 910 / 1,262 MiB`, `45–53 °C`, `0.46 tok/s` prompt / `0.35 tok/s` generation, zero OOM). Note: offloading untied `output.weight` to `RPC3` (`-ngl 29`) produced garbled tokens on `7B`; testing `-ngl 28` (keeping `output.weight` on local CPU) is the next debug step.
 
 ---
 
@@ -144,4 +144,4 @@ mpirun --mca btl_tcp_if_include enP2p1s0 --mca oob_tcp_if_include enP2p1s0 \
 | Primes to `25,000,000` (`1,565,927`) | 2 Pods | 8 | `2.235 s` | `2.04×` |
 | Primes to `25,000,000` (`1,565,927`) | 4 Pods | 16 | `1.132 s` | `4.02×` |
 | Primes to `50,000,000` (`3,001,134`) | 1 Pod | 4 | `12.064 s` | `1.00×` |
-| Primes to `50,000,000` (`3,001,134`) | 5 Pods *(manager also running XFCE + OpenPod)* | 20 | `3.125 s` | `3.86×` |
+| Primes to `50,000,000` (`3,001,134`) | 5 Pods *(manager also running XFCE)* | 20 | `3.125 s` | `3.86×` |

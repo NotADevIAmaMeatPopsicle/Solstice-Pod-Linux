@@ -2,7 +2,12 @@
 
 All notable changes to **Solstice-Pod-Linux** are recorded in this file.
 
-## [Unreleased] - 2026-12-08
+## [Unreleased] - 2026-12-09
+
+### Changed
+- **Documentation & cross-links refresh (`README.md`, `hdmi-capture/README.md`, `docs/CLUSTER.md`, `docs/index.html`):** Added link to **[Solstice Pod Hub](https://notadeviamameatpopsicle.github.io/Solstice-Pod-Hub/)**, updated `OpenPod` cross-links to `v1.0.0` (Android TV APK), scoped HDMI-IN capture notes to Mainline Linux V4L2/ALSA, and scrubbed remaining em dashes.
+
+## [2026-12-08]
 
 ### Added
 - **Experimental nominal CPU OPP & thermal DTB builder** ([`experimental/cpu-opp-thermal/`](experimental/cpu-opp-thermal/README.md)):
