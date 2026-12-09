@@ -37,7 +37,7 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python3 -m py_compile hdmi-id-probe/*.py
+          python3 -m py_compile hdmi-id-probe/*.py experimental/cpu-opp-thermal/*.py
 
       - name: Check Bash/POSIX shell syntax
         run: |
@@ -45,13 +45,17 @@ jobs:
             echo "Checking $f"
             sh -n "$f"
           done
+          for f in experimental/ubuntu26-plasma/*.sh; do
+            echo "Checking $f"
+            bash -n "$f"
+          done
 
       - name: Enforce LF line endings on Linux files
         run: |
           python3 - <<'PY'
           import pathlib, sys
           bad = []
-          exts = {".sh", ".patch", ".py", ".dts", ".dtsi", ".c", ".h"}
+          exts = {".sh", ".patch", ".py", ".dts", ".dtsi", ".c", ".h", ".S"}
           for p in pathlib.Path(".").rglob("*"):
               if ".git" in p.parts or not p.is_file():
                   continue
